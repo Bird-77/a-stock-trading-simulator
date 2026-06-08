@@ -1,10 +1,11 @@
 {
   "name": "a-stock-trading-simulator",
   "version": "1.0.0",
-  "description": "A股模拟炒股系统 - 基于真实历史数据的交互式股票交易模拟器",
-  "main": "simulator.js",
+  "description": "A股模拟炒股系统 - 基于真实历史数据的可视化股票交易模拟器",
+  "main": "server.js",
   "scripts": {
-    "start": "node simulator.js",
+    "start": "node server.js",
+    "cli": "node simulator.js",
     "auto": "node simulator.js --auto"
   },
   "keywords": [
@@ -13,7 +14,8 @@
     "simulator",
     "a-share",
     "china-stock",
-    "investment"
+    "investment",
+    "visualization"
   ],
   "author": "Bird-77",
   "license": "MIT",
@@ -23,5 +25,8 @@
   },
   "engines": {
     "node": ">=16.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.0"
   }
 }
