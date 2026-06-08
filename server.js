@@ -442,6 +442,229 @@ app.get('/api/final-report', (req, res) => {
   });
 });
 
+// 获取技术指标 (MACD, RSI, MA)
+app.get('/api/indicators/:code', (req, res) => {
+  const { code } = req.params;
+  const info = allData[code];
+  if (!info) return res.status(404).json({ error: '股票不存在' });
+
+  const closes = info.data.map(r => r.close);
+  const dates = info.data.map(r => r.date);
+
+  // EMA 计算
+  function calcEMA(data, period) {
+    const ema = [];
+    const k = 2 / (period + 1);
+    for (let i = 0; i < data.length; i++) {
+      if (i === 0) { ema.push(data[0]); }
+      else { ema.push(data[i] * k + ema[i - 1] * (1 - k)); }
+    }
+    return ema;
+  }
+
+  // MACD (12, 26, 9)
+  const ema12 = calcEMA(closes, 12);
+  const ema26 = calcEMA(closes, 26);
+  const dif = ema12.map((v, i) => v - ema26[i]);
+  const dea = calcEMA(dif, 9);
+  const macd = dif.map((v, i) => (v - dea[i]) * 2);
+
+  // RSI (14)
+  const rsi = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (i < 14) { rsi.push(null); continue; }
+    let gain = 0, loss = 0;
+    for (let j = i - 13; j <= i; j++) {
+      const diff = closes[j] - closes[j - 1];
+      if (diff > 0) gain += diff; else loss -= diff;
+    }
+    const avgGain = gain / 14;
+    const avgLoss = loss / 14;
+    rsi.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss));
+  }
+
+  // MA (5, 10, 20)
+  function calcMA(data, period) {
+    const ma = [];
+    for (let i = 0; i < data.length; i++) {
+      if (i < period - 1) { ma.push(null); continue; }
+      let sum = 0;
+      for (let j = i - period + 1; j <= i; j++) sum += data[j];
+      ma.push(sum / period);
+    }
+    return ma;
+  }
+
+  const ma5 = calcMA(closes, 5);
+  const ma10 = calcMA(closes, 10);
+  const ma20 = calcMA(closes, 20);
+
+  // 布林带 (20, 2)
+  const bollMid = ma20;
+  const bollUpper = [];
+  const bollLower = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (i < 19) { bollUpper.push(null); bollLower.push(null); continue; }
+    let sum = 0;
+    const slice = closes.slice(i - 19, i + 1);
+    const mean = slice.reduce((a, b) => a + b, 0) / 20;
+    const variance = slice.reduce((s, v) => s + (v - mean) ** 2, 0) / 20;
+    const std = Math.sqrt(variance);
+    bollUpper.push(mean + 2 * std);
+    bollLower.push(mean - 2 * std);
+  }
+
+  res.json({
+    code,
+    name: info.name,
+    dates,
+    closes,
+    macd: { dif, dea, macd },
+    rsi,
+    ma: { ma5, ma10, ma20 },
+    boll: { mid: bollMid, upper: bollUpper, lower: bollLower },
+  });
+});
+
+// 获取评估指标
+app.get('/api/metrics', (req, res) => {
+  // 收集所有交易
+  const completedTrades = [];
+  let buyTrade = null;
+  for (const t of portfolio.transactions) {
+    if (t.type === '买入') {
+      if (buyTrade) {
+        // 之前的买入还没配对，跳过
+      }
+      buyTrade = t;
+    } else if (t.type === '卖出' && buyTrade) {
+      completedTrades.push({
+        buyDate: buyTrade.date,
+        sellDate: t.date,
+        stockName: t.stockName,
+        buyPrice: buyTrade.price,
+        sellPrice: t.price,
+        shares: Math.min(buyTrade.shares, t.shares),
+        profit: t.profit || (t.price - buyTrade.price) * Math.min(buyTrade.shares, t.shares),
+        profitPct: ((t.price - buyTrade.price) / buyTrade.price * 100),
+      });
+      buyTrade = null;
+    }
+  }
+
+  const totalTrades = completedTrades.length;
+  const winTrades = completedTrades.filter(t => t.profit > 0).length;
+  const lossTrades = completedTrades.filter(t => t.profit <= 0).length;
+  const winRate = totalTrades > 0 ? (winTrades / totalTrades * 100) : 0;
+  const avgProfit = totalTrades > 0 ? completedTrades.reduce((s, t) => s + t.profit, 0) / totalTrades : 0;
+  const avgWinPct = totalTrades > 0 ? completedTrades.reduce((s, t) => s + t.profitPct, 0) / totalTrades : 0;
+  const totalProfit = completedTrades.reduce((s, t) => s + t.profit, 0);
+  const totalLoss = completedTrades.filter(t => t.profit <= 0).reduce((s, t) => s - t.profit, 0);
+  const totalGain = completedTrades.filter(t => t.profit > 0).reduce((s, t) => s + t.profit, 0);
+  const profitFactor = totalLoss > 0 ? totalGain / totalLoss : (totalGain > 0 ? Infinity : 0);
+
+  // 最大回撤计算 (基于净值历史)
+  let maxDrawdown = 0;
+  let maxDrawdownStart = '';
+  let maxDrawdownEnd = '';
+  const history = portfolio.networthHistory;
+  if (history.length > 1) {
+    let peak = history[0].total;
+    let peakDate = history[0].date;
+    for (const h of history) {
+      if (h.total > peak) {
+        peak = h.total;
+        peakDate = h.date;
+      }
+      const dd = (peak - h.total) / peak;
+      if (dd > maxDrawdown) {
+        maxDrawdown = dd;
+        maxDrawdownStart = peakDate;
+        maxDrawdownEnd = h.date;
+      }
+    }
+  }
+
+  // 夏普比率 (简化: 假设无风险利率为0)
+  let sharpeRatio = 0;
+  if (history.length > 1) {
+    const dailyReturns = [];
+    for (let i = 1; i < history.length; i++) {
+      const prev = history[i - 1].total;
+      if (prev > 0) {
+        dailyReturns.push((history[i].total - prev) / prev);
+      }
+    }
+    if (dailyReturns.length > 0) {
+      const meanReturn = dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length;
+      const variance = dailyReturns.reduce((s, r) => s + (r - meanReturn) ** 2, 0) / dailyReturns.length;
+      const stdReturn = Math.sqrt(variance);
+      sharpeRatio = stdReturn > 0 ? (meanReturn / stdReturn) * Math.sqrt(252) : 0;
+    }
+  }
+
+  // 线性回归趋势预测 (对总资产)
+  let trendSlope = 0;
+  let trendR2 = 0;
+  if (history.length > 2) {
+    const n = history.length;
+    const xValues = history.map((_, i) => i);
+    const yValues = history.map(h => h.total);
+    const sumX = xValues.reduce((a, b) => a + b, 0);
+    const sumY = yValues.reduce((a, b) => a + b, 0);
+    const sumXY = xValues.reduce((s, x, i) => s + x * yValues[i], 0);
+    const sumX2 = xValues.reduce((s, x) => s + x * x, 0);
+    const sumY2 = yValues.reduce((s, y) => s + y * y, 0);
+    const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX);
+    const intercept = (sumY - slope * sumX) / n;
+    trendSlope = slope;
+
+    // R²
+    const yMean = sumY / n;
+    const ssRes = yValues.reduce((s, y, i) => s + (y - (slope * xValues[i] + intercept)) ** 2, 0);
+    const ssTot = yValues.reduce((s, y) => s + (y - yMean) ** 2, 0);
+    trendR2 = ssTot > 0 ? 1 - ssRes / ssTot : 0;
+  }
+
+  res.json({
+    trades: completedTrades,
+    summary: {
+      totalTrades,
+      winTrades,
+      lossTrades,
+      winRate,
+      avgProfit,
+      avgProfitPct: avgWinPct,
+      totalProfit,
+      profitFactor,
+      maxDrawdown,
+      maxDrawdownPct: (maxDrawdown * 100),
+      maxDrawdownStart,
+      maxDrawdownEnd,
+      sharpeRatio,
+      trendSlope,
+      trendR2,
+    },
+    initialCapital: INITIAL_CAPITAL,
+    currentValue: history.length > 0 ? history[history.length - 1].total : INITIAL_CAPITAL,
+  });
+});
+
+// 获取K线数据 (用于蜡烛图)
+app.get('/api/kline/:code', (req, res) => {
+  const { code } = req.params;
+  const info = allData[code];
+  if (!info) return res.status(404).json({ error: '股票不存在' });
+  const klineData = info.data.map(r => [r.open, r.close, r.low, r.high]);
+  res.json({
+    code,
+    name: info.name,
+    dates: info.data.map(r => r.date),
+    kline: klineData,
+    volumes: info.data.map(r => r.volume),
+  });
+});
+
 // ============================================================
 // 启动服务
 // ============================================================
