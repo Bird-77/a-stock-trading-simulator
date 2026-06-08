@@ -1,0 +1,27 @@
+{
+  "name": "a-stock-trading-simulator",
+  "version": "1.0.0",
+  "description": "A股模拟炒股系统 - 基于真实历史数据的交互式股票交易模拟器",
+  "main": "simulator.js",
+  "scripts": {
+    "start": "node simulator.js",
+    "auto": "node simulator.js --auto"
+  },
+  "keywords": [
+    "stock",
+    "trading",
+    "simulator",
+    "a-share",
+    "china-stock",
+    "investment"
+  ],
+  "author": "Bird-77",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Bird-77/a-stock-trading-simulator"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}
